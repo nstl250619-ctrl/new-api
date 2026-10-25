@@ -464,6 +464,32 @@ func GetAffCode(c *gin.Context) {
 	return
 }
 
+// GetUserRedemptionExpiry returns the expiry of a redemption code that the
+// current user has redeemed (desktop client: show code validity in records).
+func GetUserRedemptionExpiry(c *gin.Context) {
+	idStr := c.Param("id")
+	id, err := strconv.Atoi(idStr)
+	if err != nil || id <= 0 {
+		c.JSON(http.StatusBadRequest, gin.H{"success": false, "message": "invalid redemption id"})
+		return
+	}
+	userId := c.GetInt("id")
+	redemption, err := model.GetRedemptionById(id)
+	if err != nil {
+		c.JSON(http.StatusNotFound, gin.H{"success": false, "message": "redemption not found"})
+		return
+	}
+	if redemption.UsedUserId != userId {
+		c.JSON(http.StatusForbidden, gin.H{"success": false, "message": "not allowed"})
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{
+		"success": true,
+		"message": "",
+		"data":    gin.H{"expired_time": redemption.ExpiredTime},
+	})
+}
+
 func GetSelf(c *gin.Context) {
 	id := c.GetInt("id")
 	userRole := c.GetInt("role")
