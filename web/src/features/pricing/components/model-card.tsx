@@ -17,17 +17,23 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { ChevronRight } from 'lucide-react'
-import { memo, useMemo, type ReactNode } from 'react'
+import { memo, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { createPortal } from 'react-dom'
 import { useTranslation } from 'react-i18next'
 
 import { CopyButton } from '@/components/copy-button'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardFooter, CardHeader } from '@/components/ui/card'
+import { formatBillingCurrencyFromUSD } from '@/lib/currency'
 import { getLobeIcon } from '@/lib/lobe-icon'
 import { cn } from '@/lib/utils'
 import { useSystemConfigStore } from '@/stores/system-config-store'
 
-import { DEFAULT_TOKEN_UNIT } from '../constants'
+import {
+  DEFAULT_TOKEN_UNIT,
+  QUOTA_TYPE_VALUES,
+  TOKEN_UNIT_DIVISORS,
+} from '../constants'
 import { useBillingTime } from '../hooks/use-billing-time'
 import {
   getCardExamplePrice,
@@ -38,7 +44,11 @@ import {
 } from '../lib/dynamic-price'
 import { parseTags } from '../lib/filters'
 import { isTokenBasedModel } from '../lib/model-helpers'
-import { formatPrice, formatRequestPrice } from '../lib/price'
+import {
+  calculateTokenPrice,
+  formatPrice,
+  formatRequestPrice,
+} from '../lib/price'
 import { taskPriceLabel, taskUsageUnitLabel } from '../lib/task-price-display'
 import type { PricingModel, PriceType, TokenUnit } from '../types'
 import { ModelBillingModeBadge } from './model-billing-mode-badge'
@@ -69,6 +79,46 @@ export const ModelCard = memo(function ModelCard(props: ModelCardProps) {
   const modelIconKey = props.model.icon || props.model.vendor_icon
   const modelIcon = modelIconKey ? getLobeIcon(modelIconKey, 28) : null
   const initial = props.model.model_name?.charAt(0).toUpperCase() || '?'
+  const displayGroupRatio = getDynamicDisplayGroupRatio(
+    props.model,
+    props.selectedGroup
+  )
+  const ratioLabel = Number.isFinite(displayGroupRatio)
+    ? Number(displayGroupRatio.toFixed(4)).toString()
+    : ''
+  const [detailsOpen, setDetailsOpen] = useState(false)
+  const [detailsPosition, setDetailsPosition] = useState({
+    top: 0,
+    right: 16,
+  })
+  const badgeRef = useRef<HTMLSpanElement>(null)
+  const closeTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
+
+  const clearCloseTimer = () => {
+    if (closeTimer.current) {
+      clearTimeout(closeTimer.current)
+      closeTimer.current = null
+    }
+  }
+
+  useEffect(() => () => clearCloseTimer(), [])
+
+  const openDetails = () => {
+    clearCloseTimer()
+    const rect = badgeRef.current?.getBoundingClientRect()
+    if (!rect) return
+    setDetailsPosition({
+      top: rect.bottom + 8,
+      right: Math.max(12, window.innerWidth - rect.right),
+    })
+    setDetailsOpen(true)
+  }
+
+  const scheduleCloseDetails = () => {
+    clearCloseTimer()
+    closeTimer.current = setTimeout(() => setDetailsOpen(false), 120)
+  }
+
   const isUnconfiguredTaskUsage = isUnconfiguredTaskUsageModel(props.model)
   const billingTime = useBillingTime(props.model.billing_expr)
   const currency = useSystemConfigStore((state) => state.config.currency)
@@ -100,6 +150,74 @@ export const ModelCard = memo(function ModelCard(props: ModelCardProps) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [props.model, dynamicPriceOptions, currency]
   )
+  const formatDetailPrice = (value: number, unit: 'token' | 'request') => {
+    const amount =
+      unit === 'token' ? value / TOKEN_UNIT_DIVISORS[tokenUnit] : value
+    return formatBillingCurrencyFromUSD(amount, {
+      digitsLarge: 4,
+      digitsSmall: 6,
+      abbreviate: false,
+    })
+  }
+
+  type DetailRow = {
+    key: string
+    label: string
+    base: number
+    final: number
+    unit: 'token' | 'request'
+  }
+  let detailRows: DetailRow[] = []
+
+  if (dynamicSummary) {
+    detailRows = dynamicSummary.primaryEntries
+      .filter((entry) => entry.unit === 'token' || entry.unit === 'request')
+      .slice(0, 4)
+      .map((entry) => ({
+        key: entry.key,
+        label:
+          entry.labelKind === 'schema' ? entry.shortLabel : t(entry.shortLabel),
+        base: entry.value,
+        final: entry.value * displayGroupRatio,
+        unit: entry.unit === 'request' ? ('request' as const) : ('token' as const),
+      }))
+  } else if (props.model.quota_type === QUOTA_TYPE_VALUES.REQUEST) {
+    const base = Number(props.model.model_price)
+    if (Number.isFinite(base)) {
+      detailRows = [
+        {
+          key: 'request',
+          label: t('Per-request'),
+          base,
+          final: base * displayGroupRatio,
+          unit: 'request',
+        },
+      ]
+    }
+  } else if (isTokenBased) {
+    detailRows = [
+      { key: 'input', label: t('Input'), type: 'input' as const },
+      { key: 'output', label: t('Output'), type: 'output' as const },
+      { key: 'cache', label: t('Cached'), type: 'cache' as const },
+    ]
+      .map(({ key, label, type }) => ({
+        key,
+        label,
+        base: calculateTokenPrice(props.model, type, 1),
+        final: calculateTokenPrice(props.model, type, displayGroupRatio),
+        unit: 'token' as const,
+      }))
+      .filter((row) => Number.isFinite(row.base) && Number.isFinite(row.final))
+  }
+
+  const detailUnitLabel = tokenUnit === 'K' ? '1K' : '1M'
+  const detailTitle =
+    i18n.language?.startsWith('zh') ? '价格明细' : 'Price details'
+  const officialPriceLabel =
+    i18n.language?.startsWith('zh') ? '官方价' : 'Official'
+  const discountedPriceLabel =
+    i18n.language?.startsWith('zh') ? '折后价' : 'After rate'
+
   const cardExamplePrice = useMemo(
     () => getCardExamplePrice(props.model, dynamicPriceOptions),
     // Currency is read indirectly by the price formatter.
@@ -295,12 +413,115 @@ export const ModelCard = memo(function ModelCard(props: ModelCardProps) {
             </p>
           )}
         </div>
-        <CopyButton
-          value={props.model.model_name}
-          tooltip={t('Copy model name')}
-          className='size-7'
-          iconClassName='size-3.5'
-        />
+        <div className='flex shrink-0 items-start gap-2'>
+          {ratioLabel && (
+            <span
+              ref={badgeRef}
+              role='button'
+              tabIndex={0}
+              aria-label={`${i18n.language?.startsWith('zh') ? '官方价' : 'Official price'} ×${ratioLabel}`}
+              aria-expanded={detailsOpen}
+              onMouseEnter={openDetails}
+              onMouseLeave={scheduleCloseDetails}
+              onFocus={openDetails}
+              onBlur={scheduleCloseDetails}
+              className='inline-flex cursor-help items-center gap-1 rounded-full border border-amber-300/70 bg-gradient-to-r from-amber-50 via-orange-50 to-amber-100 px-2.5 py-1 text-amber-900 shadow-sm ring-1 ring-amber-200/60 transition-shadow hover:shadow-md focus-visible:ring-2 focus-visible:ring-amber-400 focus-visible:outline-none dark:border-amber-500/40 dark:from-amber-500/15 dark:via-orange-500/10 dark:to-amber-500/15 dark:text-amber-200 dark:ring-amber-500/20'
+            >
+              <span className='text-[10px] font-semibold tracking-wide uppercase opacity-70'>
+                {i18n.language?.startsWith('zh') ? '官方价' : 'Official'}
+              </span>
+              <span className='font-mono text-sm leading-none font-extrabold tabular-nums'>
+                ×{ratioLabel}
+              </span>
+            </span>
+          )}
+          <CopyButton
+            value={props.model.model_name}
+            tooltip={t('Copy model name')}
+            className='size-7'
+            iconClassName='size-3.5'
+          />
+        </div>
+        {detailsOpen &&
+          typeof document !== 'undefined' &&
+          createPortal(
+            <div
+              role='dialog'
+              aria-label={detailTitle}
+              style={{
+                top: detailsPosition.top,
+                right: detailsPosition.right,
+              }}
+              onMouseEnter={clearCloseTimer}
+              onMouseLeave={scheduleCloseDetails}
+              className='border-border/70 bg-popover/95 text-popover-foreground fixed z-[100] w-64 rounded-xl border p-3 shadow-2xl backdrop-blur-md'
+            >
+              <div className='mb-2 flex items-start justify-between gap-2'>
+                <div className='min-w-0'>
+                  <div className='text-xs font-semibold'>{detailTitle}</div>
+                  <div className='text-muted-foreground mt-0.5 truncate text-[10px]'>
+                    {props.model.model_name}
+                  </div>
+                </div>
+                <span className='border-amber-300/70 bg-amber-50 text-amber-900 dark:border-amber-500/40 dark:bg-amber-500/15 dark:text-amber-200 ml-auto shrink-0 rounded-full border px-2 py-0.5 font-mono text-[11px] font-bold tabular-nums'>
+                  ×{ratioLabel}
+                </span>
+              </div>
+              {detailRows.length > 0 ? (
+                <table className='w-full table-fixed border-collapse text-[11px]'>
+                  <thead>
+                    <tr className='text-muted-foreground'>
+                      <th className='w-[34%] pb-1.5 text-left font-medium'>
+                        {i18n.language?.startsWith('zh') ? '项目' : 'Item'}
+                      </th>
+                      <th className='w-[33%] pb-1.5 text-right font-medium'>
+                        {officialPriceLabel}
+                      </th>
+                      <th className='w-[33%] pb-1.5 text-right font-medium'>
+                        {discountedPriceLabel}
+                      </th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {detailRows.map((row) => (
+                      <tr key={row.key} className='border-border/50 border-t'>
+                        <td className='py-1.5 text-left'>{row.label}</td>
+                        <td className='text-muted-foreground py-1.5 text-right font-mono tabular-nums'>
+                          {formatDetailPrice(row.base, row.unit)}
+                          <span className='ml-0.5 text-[9px]'>
+                            {row.unit === 'token'
+                              ? `/${detailUnitLabel}`
+                              : `/${t('request')}`}
+                          </span>
+                        </td>
+                        <td className='py-1.5 text-right font-mono font-semibold tabular-nums'>
+                          {formatDetailPrice(row.final, row.unit)}
+                          <span className='text-muted-foreground ml-0.5 text-[9px] font-normal'>
+                            {row.unit === 'token'
+                              ? `/${detailUnitLabel}`
+                              : `/${t('request')}`}
+                          </span>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              ) : (
+                <div className='text-muted-foreground text-[10px]'>
+                  {props.model.billing_expr ||
+                    (i18n.language?.startsWith('zh')
+                      ? '暂无结构化价格'
+                      : 'No structured price')}
+                </div>
+              )}
+              <div className='border-border/50 text-muted-foreground mt-2 border-t pt-2 text-[10px] leading-relaxed'>
+                {i18n.language?.startsWith('zh')
+                  ? `按当前分组倍率 ×${ratioLabel} 计算折后价，实际扣费以请求结算为准。`
+                  : `Discounted price uses the current group ratio ×${ratioLabel}; final billing is based on request settlement.`}
+              </div>
+            </div>,
+            document.body
+          )}
       </CardHeader>
       <CardContent className='flex flex-1 flex-col gap-3'>
         <div className='flex min-w-0 flex-col gap-1.5'>
