@@ -1,0 +1,25 @@
+diff --git a/middleware/turnstile-check.go b/middleware/turnstile-check.go
+index 6e67c44..84e3f01 100644
+--- a/middleware/turnstile-check.go
++++ b/middleware/turnstile-check.go
+@@ -3,6 +3,7 @@ package middleware
+ import (
+ 	"net/http"
+ 	"net/url"
++	"os"
+ 
+ 	"github.com/QuantumNous/new-api/common"
+ 	"github.com/gin-gonic/gin"
+@@ -15,6 +16,12 @@ type turnstileCheckResponse struct {
+ func TurnstileCheck() gin.HandlerFunc {
+ 	return func(c *gin.Context) {
+ 		if common.TurnstileCheckEnabled {
++			// 内部网关豁免：Shop 等服务端调用带共享密钥 header 时跳过 Turnstile
++			// （Turnstile token 只能在浏览器人机验证生成，服务端无法自产）。
++			if secret := os.Getenv("INTERNAL_GATEWAY_SECRET"); secret != "" && c.GetHeader("X-Internal-Gateway") == secret {
++				c.Next()
++				return
++			}
+ 			response := c.Query("turnstile")
+ 			if response == "" {
+ 				common.ApiErrorT(c, "Turnstile token is empty")
