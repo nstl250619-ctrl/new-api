@@ -1,8 +1,11 @@
 package controller
 
 import (
+	"math"
 	"net/http"
+	"sort"
 	"strconv"
+	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/i18n"
@@ -91,6 +94,117 @@ func GetUserLogs(c *gin.Context) {
 	pageInfo.SetTotal(int(total))
 	pageInfo.SetItems(logs)
 	common.ApiSuccess(c, pageInfo)
+	return
+}
+
+// GetUserLogSummary 返回当前用户在一个时间窗内的用量聚合，供 shop 等
+// 内部消费者一次请求拿到明细/日聚合/失败数，避免逐页翻日志。
+// 只返回 type=2（消费）与 type=5（错误）的聚合；明细仍只取最近 100 条成功请求。
+func GetUserLogSummary(c *gin.Context) {
+	userId := c.GetInt("id")
+	filter := logFilterFromQuery(c, false)
+	if c.GetInt("role") < common.RoleAdminUser {
+		startTimestamp, err := limitLogTimeRange(filter.StartTimestamp, filter.EndTimestamp)
+		if err != nil {
+			common.ApiError(c, err)
+			return
+		}
+		filter.StartTimestamp = startTimestamp
+	}
+
+	type item struct {
+		Id               int    `json:"id"`
+		CreatedAt        int64  `json:"created_at"`
+		TokenName        string `json:"token_name"`
+		ModelName        string `json:"model_name"`
+		Quota            int    `json:"quota"`
+		PromptTokens     int    `json:"prompt_tokens"`
+		CompletionTokens int    `json:"completion_tokens"`
+		UseTime          int    `json:"use_time"`
+		IsStream         bool   `json:"is_stream"`
+	}
+	type dayStat struct {
+		OkCount int
+		ErrCount int
+		Tokens  int
+		Quota   int
+	}
+
+	items := make([]item, 0, 100)
+	daily := make(map[string]*dayStat)
+	total, errorCount, tokens, quota := 0, 0, 0, 0
+
+	err := model.StreamUserLogs(c.Request.Context(), userId, filter, func(log *model.Log) error {
+		switch log.Type {
+		case model.LogTypeConsume:
+			total++
+			tokens += log.PromptTokens + log.CompletionTokens
+			quota += log.Quota
+			key := time.Unix(log.CreatedAt+8*60*60, 0).UTC().Format("2006-01-02")
+			day := daily[key]
+			if day == nil {
+				day = &dayStat{}
+				daily[key] = day
+			}
+			day.OkCount++
+			day.Tokens += log.PromptTokens + log.CompletionTokens
+			day.Quota += log.Quota
+			if len(items) < 100 {
+				items = append(items, item{
+					Id:               log.Id,
+					CreatedAt:        log.CreatedAt,
+					TokenName:        log.TokenName,
+					ModelName:        log.ModelName,
+					Quota:            log.Quota,
+					PromptTokens:     log.PromptTokens,
+					CompletionTokens: log.CompletionTokens,
+					UseTime:          log.UseTime,
+					IsStream:         log.IsStream,
+				})
+			}
+		case model.LogTypeError:
+			errorCount++
+			key := time.Unix(log.CreatedAt+8*60*60, 0).UTC().Format("2006-01-02")
+			day := daily[key]
+			if day == nil {
+				day = &dayStat{}
+				daily[key] = day
+			}
+			day.ErrCount++
+		}
+		return nil
+	})
+	if err != nil {
+		common.ApiError(c, err)
+		return
+	}
+
+	keys := make([]string, 0, len(daily))
+	for key := range daily {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	dailyItems := make([]gin.H, 0, len(keys))
+	for _, key := range keys {
+		day := daily[key]
+		dailyItems = append(dailyItems, gin.H{
+			"day":         key[5:7] + "/" + key[8:10],
+			"ok_count":    day.OkCount,
+			"err_count":   day.ErrCount,
+			"tokens":      day.Tokens,
+			"quota":       day.Quota,
+			"credits":     math.Round(float64(day.Quota)/500*10) / 10,
+		})
+	}
+
+	common.ApiSuccess(c, gin.H{
+		"items":       items,
+		"total":       total,
+		"error_count": errorCount,
+		"daily":       dailyItems,
+		"tokens":      tokens,
+		"quota":       quota,
+	})
 	return
 }
 
