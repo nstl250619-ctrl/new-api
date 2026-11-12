@@ -1,0 +1,12 @@
+diff --git a/router/api-router.go b/router/api-router.go
+index 1009aff..32d5b60 100644
+--- a/router/api-router.go
++++ b/router/api-router.go
+@@ -121,6 +121,7 @@ func SetApiRouter(router *gin.Engine) {
+ 				selfRoute.GET("/aff", controller.GetAffCode)
+ 				selfRoute.GET("/topup/info", controller.GetTopUpInfo)
+ 				selfRoute.GET("/topup/self", controller.GetUserTopUps)
++			selfRoute.GET("/redemption/:id", controller.GetUserRedemptionExpiry)
+ 				selfRoute.POST("/topup", middleware.CriticalRateLimit(), controller.TopUp)
+ 				selfRoute.POST("/pay", middleware.CriticalRateLimit(), controller.RequestEpay)
+ 				selfRoute.POST("/amount", controller.RequestAmount)
