@@ -1,0 +1,139 @@
+From 092b322ca92270566b1fc9a4546a982a29573b80 Mon Sep 17 00:00:00 2001
+From: nstl250619-ctrl <nstl250619@outlook.com>
+Date: Thu, 3 Dec 2026 22:15:14 +0800
+Subject: [PATCH] =?UTF-8?q?feat(pricing):=20=E5=8D=A1=E7=89=87=E4=B8=8E?=
+ =?UTF-8?q?=E8=AF=A6=E6=83=85=E5=B1=95=E7=A4=BA=E6=9C=80=E4=BD=8E=E8=B0=83?=
+ =?UTF-8?q?=E7=94=A8=E8=AE=A1=E8=B4=B9=EF=BC=8C=E8=A7=A3=E6=9E=90=E5=A4=B1?=
+ =?UTF-8?q?=E8=B4=A5=E5=9B=9E=E9=80=80=E5=8E=9F=E6=96=87?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+- dynamic-price: 解析 (<按量>) < N ? tier(x, fixed(F)) : tier(base, <按量>) 形态，
+  产出 floorPerCall / floorPerCallFormatted，并把 p/c/cr 三档系数填进 entries，
+  使卡片与详情按常规三列渲染
+- 仅在能解析时生效；多档阶梯、按 param 分支等仍走原 isSpecialExpression 分支
+- model-card / model-details: 增加一行「最低调用计费：\ / 次」（纯增量，原分支未删）
+---
+ .../pricing/components/model-card.tsx         |  5 ++
+ .../pricing/components/model-details.tsx      |  5 ++
+ web/src/features/pricing/lib/dynamic-price.ts | 59 ++++++++++++++++++-
+ 3 files changed, 68 insertions(+), 1 deletion(-)
+
+diff --git a/web/src/features/pricing/components/model-card.tsx b/web/src/features/pricing/components/model-card.tsx
+index 6f89492..74c7e7a 100644
+--- a/web/src/features/pricing/components/model-card.tsx
++++ b/web/src/features/pricing/components/model-card.tsx
+@@ -304,6 +304,11 @@ export const ModelCard = memo(function ModelCard(props: ModelCardProps) {
+               {t('Token or per-call pricing')}
+             </span>
+           )}
++          {dynamicSummary.floorPerCallFormatted && (
++            <span className='text-warning col-span-full text-xs break-words'>
++              {t('最低调用计费')}：{dynamicSummary.floorPerCallFormatted} / {t('次')}
++            </span>
++          )}
+           {cardExamplePrice && (
+             <span className='text-muted-foreground col-span-full text-xs break-words'>
+               {cardExamplePrice.label} ≈ {cardExamplePrice.formatted}
+diff --git a/web/src/features/pricing/components/model-details.tsx b/web/src/features/pricing/components/model-details.tsx
+index 932d6e7..3c52881 100644
+--- a/web/src/features/pricing/components/model-details.tsx
++++ b/web/src/features/pricing/components/model-details.tsx
+@@ -757,6 +757,11 @@ function PriceSection(props: {
+             {t('Token or per-call pricing')}
+           </p>
+         )}
++        {dynamicSummary.floorPerCallFormatted && (
++          <p className='text-warning mb-2 text-xs font-medium'>
++            {t('最低调用计费')}：{dynamicSummary.floorPerCallFormatted} / {t('次')}
++          </p>
++        )}
+         {dynamicSummary.primaryEntries.length > 0 ? (
+           <div
+             className={cn(
+diff --git a/web/src/features/pricing/lib/dynamic-price.ts b/web/src/features/pricing/lib/dynamic-price.ts
+index 4e36d62..b7c8ab7 100644
+--- a/web/src/features/pricing/lib/dynamic-price.ts
++++ b/web/src/features/pricing/lib/dynamic-price.ts
+@@ -90,6 +90,10 @@ export type DynamicPricingSummary = {
+   tierCount: number
+   hasRequestRules: boolean
+   isSpecialExpression: boolean
++  /** gp: 表达式里的「最低调用计费」（fixed 金额，USD/次）；没有则为 undefined */
++  floorPerCall?: number
++  /** gp: 上面那个金额的已格式化文本，卡片与详情直接渲染，避免各组件重复引入格式化函数 */
++  floorPerCallFormatted?: string
+   rawExpression: string
+   entries: DynamicPriceEntry[]
+   primaryEntries: DynamicPriceEntry[]
+@@ -559,12 +563,65 @@ export function getDynamicPricingSummary(
+   }
+   const rawExpression = model.billing_expr || ''
+ 
++  // ── gp 补丁：解析「按量 + 最低调用计费」形态 ──────────────────
++  //   (<按量表达式>) < N ? tier("x", fixed(F)) : tier("base", <按量表达式>)
++  // 能解析出 fixed 金额与 p/c/cr 三档系数时：
++  //   · 把三档单价填进 entries（卡片/详情照常渲染三列）
++  //   · 额外给出 floorPerCall，用于展示「最低调用计费」那一行
++  // 解析不出来（多档阶梯、按 param 分支等）→ 原样保留，走原来的原文表达式分支。
++  let floorPerCall: number | undefined
++  let floorPerCallFormatted: string | undefined
++  if (tiers.length === 0 && rawExpression.indexOf('fixed(') >= 0) {
++    const floorMatch = rawExpression.match(/fixed\(\s*([0-9]*\.?[0-9]+)\s*\)/)
++    const coefficients: Array<[string, number]> = []
++    const patterns: Array<[string, RegExp]> = [
++      ['p', /\bp\s*\*\s*([0-9]*\.?[0-9]+)/],
++      ['c', /\bc\s*\*\s*([0-9]*\.?[0-9]+)/],
++      ['cr', /\bcr\s*\*\s*([0-9]*\.?[0-9]+)/],
++    ]
++    for (const [key, pattern] of patterns) {
++      const matched = rawExpression.match(pattern)
++      if (matched) coefficients.push([key, Number(matched[1])])
++    }
++    if (floorMatch && coefficients.length > 0) {
++      const amount = Number(floorMatch[1])
++      const built = coefficients
++        .map(([key, value]) => {
++          const variable = BILLING_PRICING_VARS.find((item) => item.key === key)
++          if (!variable || !Number.isFinite(value)) return null
++          return {
++            key: variable.key,
++            field: variable.field,
++            label: variable.label,
++            shortLabel: variable.shortLabel,
++            labelKind: 'i18n' as const,
++            value,
++            formatted: formatDynamicUnitPrice(value, options),
++            unit: 'token' as const,
++            variable,
++          }
++        })
++        .filter((item): item is DynamicPriceEntry => item !== null)
++      if (built.length > 0 && Number.isFinite(amount)) {
++        entries = built
++        floorPerCall = amount
++        floorPerCallFormatted = formatTaskUsageUnitPrice(amount, options)
++      }
++    }
++  }
++
+   return {
+     tiers,
+     tier,
+     tierCount: tiers.length,
+     hasRequestRules: hasDynamicRequestRules(model),
+-    isSpecialExpression: rawExpression.trim().length > 0 && tiers.length === 0,
++    isSpecialExpression:
++      rawExpression.trim().length > 0 &&
++      tiers.length === 0 &&
++      floorPerCall === undefined,
++    ...(floorPerCall !== undefined
++      ? { floorPerCall, floorPerCallFormatted }
++      : {}),
+     rawExpression,
+     entries,
+     primaryEntries: isTaskUsage
+-- 
+2.43.0
+
