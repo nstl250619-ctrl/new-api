@@ -304,6 +304,11 @@ export const ModelCard = memo(function ModelCard(props: ModelCardProps) {
               {t('Token or per-call pricing')}
             </span>
           )}
+          {dynamicSummary.floorPerCallFormatted && (
+            <span className='text-warning col-span-full text-xs break-words'>
+              {t('最低调用计费')}：{dynamicSummary.floorPerCallFormatted} / {t('次')}
+            </span>
+          )}
           {cardExamplePrice && (
             <span className='text-muted-foreground col-span-full text-xs break-words'>
               {cardExamplePrice.label} ≈ {cardExamplePrice.formatted}

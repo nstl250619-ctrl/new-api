@@ -90,6 +90,10 @@ export type DynamicPricingSummary = {
   tierCount: number
   hasRequestRules: boolean
   isSpecialExpression: boolean
+  /** gp: 表达式里的「最低调用计费」（fixed 金额，USD/次）；没有则为 undefined */
+  floorPerCall?: number
+  /** gp: 上面那个金额的已格式化文本，卡片与详情直接渲染，避免各组件重复引入格式化函数 */
+  floorPerCallFormatted?: string
   rawExpression: string
   entries: DynamicPriceEntry[]
   primaryEntries: DynamicPriceEntry[]
@@ -559,12 +563,65 @@ export function getDynamicPricingSummary(
   }
   const rawExpression = model.billing_expr || ''
 
+  // ── gp 补丁：解析「按量 + 最低调用计费」形态 ──────────────────
+  //   (<按量表达式>) < N ? tier("x", fixed(F)) : tier("base", <按量表达式>)
+  // 能解析出 fixed 金额与 p/c/cr 三档系数时：
+  //   · 把三档单价填进 entries（卡片/详情照常渲染三列）
+  //   · 额外给出 floorPerCall，用于展示「最低调用计费」那一行
+  // 解析不出来（多档阶梯、按 param 分支等）→ 原样保留，走原来的原文表达式分支。
+  let floorPerCall: number | undefined
+  let floorPerCallFormatted: string | undefined
+  if (tiers.length === 0 && rawExpression.indexOf('fixed(') >= 0) {
+    const floorMatch = rawExpression.match(/fixed\(\s*([0-9]*\.?[0-9]+)\s*\)/)
+    const coefficients: Array<[string, number]> = []
+    const patterns: Array<[string, RegExp]> = [
+      ['p', /\bp\s*\*\s*([0-9]*\.?[0-9]+)/],
+      ['c', /\bc\s*\*\s*([0-9]*\.?[0-9]+)/],
+      ['cr', /\bcr\s*\*\s*([0-9]*\.?[0-9]+)/],
+    ]
+    for (const [key, pattern] of patterns) {
+      const matched = rawExpression.match(pattern)
+      if (matched) coefficients.push([key, Number(matched[1])])
+    }
+    if (floorMatch && coefficients.length > 0) {
+      const amount = Number(floorMatch[1])
+      const built = coefficients
+        .map(([key, value]) => {
+          const variable = BILLING_PRICING_VARS.find((item) => item.key === key)
+          if (!variable || !Number.isFinite(value)) return null
+          return {
+            key: variable.key,
+            field: variable.field,
+            label: variable.label,
+            shortLabel: variable.shortLabel,
+            labelKind: 'i18n' as const,
+            value,
+            formatted: formatDynamicUnitPrice(value, options),
+            unit: 'token' as const,
+            variable,
+          }
+        })
+        .filter((item): item is DynamicPriceEntry => item !== null)
+      if (built.length > 0 && Number.isFinite(amount)) {
+        entries = built
+        floorPerCall = amount
+        floorPerCallFormatted = formatTaskUsageUnitPrice(amount, options)
+      }
+    }
+  }
+
   return {
     tiers,
     tier,
     tierCount: tiers.length,
     hasRequestRules: hasDynamicRequestRules(model),
-    isSpecialExpression: rawExpression.trim().length > 0 && tiers.length === 0,
+    isSpecialExpression:
+      rawExpression.trim().length > 0 &&
+      tiers.length === 0 &&
+      floorPerCall === undefined,
+    ...(floorPerCall !== undefined
+      ? { floorPerCall, floorPerCallFormatted }
+      : {}),
     rawExpression,
     entries,
     primaryEntries: isTaskUsage

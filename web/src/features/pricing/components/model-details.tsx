@@ -757,6 +757,11 @@ function PriceSection(props: {
             {t('Token or per-call pricing')}
           </p>
         )}
+        {dynamicSummary.floorPerCallFormatted && (
+          <p className='text-warning mb-2 text-xs font-medium'>
+            {t('最低调用计费')}：{dynamicSummary.floorPerCallFormatted} / {t('次')}
+          </p>
+        )}
         {dynamicSummary.primaryEntries.length > 0 ? (
           <div
             className={cn(
