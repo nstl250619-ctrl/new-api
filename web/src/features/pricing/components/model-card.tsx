@@ -124,8 +124,6 @@ export const ModelCard = memo(function ModelCard(props: ModelCardProps) {
     closeTimer.current = setTimeout(() => setDetailsOpen(false), 120)
   }
 
-  const isUnconfiguredTaskUsage = isUnconfiguredTaskUsageModel(props.model)
-  const billingTime = useBillingTime(props.model.billing_expr)
   const currency = useSystemConfigStore((state) => state.config.currency)
   const dynamicPriceOptions = useMemo(
     () => ({
