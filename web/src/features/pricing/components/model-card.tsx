@@ -187,6 +187,33 @@ export const ModelCard = memo(function ModelCard(props: ModelCardProps) {
         final: entry.value * displayGroupRatio,
         unit: entry.unit === 'request' ? ('request' as const) : ('token' as const),
       }))
+    // ── gp 补丁：弹窗补齐「缓存读取」与「最低调用计费」两行 ──────────
+    // 主路径只取 primaryEntries（输入/输出），缓存行在 secondaryEntries
+    // 里；带 fixed 兜底的表达式还需要额外一行，否则弹窗只剩两行。
+    const cacheEntry = dynamicSummary.secondaryEntries.find(
+      (entry) => entry.field === 'cacheReadPrice' && entry.unit === 'token'
+    )
+    if (cacheEntry) {
+      detailRows.push({
+        key: 'cache',
+        label:
+          cacheEntry.labelKind === 'schema'
+            ? cacheEntry.shortLabel
+            : t(cacheEntry.shortLabel),
+        base: cacheEntry.value,
+        final: cacheEntry.value * displayGroupRatio,
+        unit: 'token',
+      })
+    }
+    if (dynamicSummary.floorPerCall != null) {
+      detailRows.push({
+        key: 'minimum',
+        label: t('最低调用计费'),
+        base: dynamicSummary.floorPerCall,
+        final: dynamicSummary.floorPerCall * displayGroupRatio,
+        unit: 'request',
+      })
+    }
   } else if (props.model.quota_type === QUOTA_TYPE_VALUES.REQUEST) {
     const base = Number(props.model.model_price)
     if (Number.isFinite(base)) {
