@@ -11,5 +11,7 @@ chk "P4 兑换码有效期接口"        "grep -q 'func GetUserRedemptionExpiry'
 chk "P5 日志聚合接口"           "grep -q 'func GetUserLogSummary' controller/log.go && grep -q 'self/summary' router/api-router.go"
 chk "P6 定价倍率徽章"           "grep -q '官方价' web/src/features/pricing/components/model-card.tsx"
 chk "P7 VERSION 非空"           "[ -s VERSION ]"
+chk "P8 订阅支付按汇率换算"      "grep -q 'payMoney := plan.PriceAmount \* operation_setting.USDExchangeRate' controller/subscription_payment_epay.go && grep -q 'payMoney := plan.PriceAmount \* operation_setting.USDExchangeRate' controller/subscription_payment_waffo_pancake.go"
+chk "P9 前端订阅价跟随货币配置"  "grep -q 'formatCurrencyFromUSD(Number(plan.price_amount' web/src/features/wallet/components/subscription-plans-card.tsx && grep -q 'formatCurrencyFromUSD(Number(plan.price_amount' web/src/features/subscriptions/components/dialogs/subscription-purchase-dialog.tsx"
 echo "---- PASS=$ok FAIL=$bad ----"
 [ "$bad" = "0" ]
